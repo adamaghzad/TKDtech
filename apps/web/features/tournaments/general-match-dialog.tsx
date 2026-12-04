@@ -11,6 +11,8 @@ import { Dialog, DialogContent, DialogTrigger } from '@/components/ui/dialog';
 import { Field, Input, Select } from '@/components/ui/form';
 import { useToast } from '@/components/ui/toast';
 import { useAdmin } from '@/components/admin/admin-context';
+import { useApi } from '@/lib/use-api';
+import type { DesktopLicenseStatus } from '@/lib/licensing';
 
 interface GeneralMatchDialogProps {
   tournamentId?: string;
@@ -43,6 +45,8 @@ export function GeneralMatchDialog({
   const router = useRouter();
   const { toast } = useToast();
   const admin = useAdmin();
+  const { data: license } = useApi<DesktopLicenseStatus>('/api/v1/licensing/status');
+  const fixedNames = license?.capabilities?.fixedGeneralNames === true;
   const [open, setOpen] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [blueName, setBlueName] = useState('CHUNG');
@@ -78,8 +82,8 @@ export function GeneralMatchDialog({
       const created = await post<{ matchId: string; matchNumber: string; matId: string | null }>(
         `/api/v1/tournaments/${targetTournamentId}/general-matches`,
         {
-          blueName: blueName.trim() || 'CHUNG',
-          redName: redName.trim() || 'HONG',
+          blueName: fixedNames ? 'CHUNG' : blueName.trim() || 'CHUNG',
+          redName: fixedNames ? 'HONG' : redName.trim() || 'HONG',
           blueCountryCode: normalizeCountryCode(blueCode, 'MAR'),
           redCountryCode: normalizeCountryCode(redCode, 'MAR'),
           categoryName: categoryName.trim() || 'General Match',
@@ -115,24 +119,27 @@ export function GeneralMatchDialog({
       <DialogContent
         title="General Match · Chung vs Hong"
         description="Start an instant standalone bout without athlete registration, weigh-ins, or bracket draws."
-        className="max-w-xl"
+        className="max-w-xl p-4 sm:p-6"
+        preventAutoFocus
       >
-        <form className="space-y-4" onSubmit={startGeneralMatch}>
-          <div className="grid gap-3 sm:grid-cols-2">
+        <form className="min-w-0 space-y-4" onSubmit={startGeneralMatch}>
+          {fixedNames && <p className="rounded-lg border border-primary/30 bg-primary/10 p-3 text-xs text-[#b7ceff]">Le pack SALLE utilise les noms fixes CHUNG et HONG pour les matchs généraux.</p>}
+          <div className="grid min-w-0 grid-cols-1 gap-3 sm:grid-cols-2">
             <div className="rounded-xl border border-blue/40 bg-blue/10 p-3 space-y-2.5">
               <p className="text-[10px] font-black uppercase tracking-widest text-[#8baeff]">Blue Corner (Chung)</p>
               <Field label="Corner / Fighter name">
                 <Input
-                  value={blueName}
+                  value={fixedNames ? 'CHUNG' : blueName}
+                  readOnly={fixedNames}
                   onChange={e => setBlueName(e.target.value)}
                   placeholder="CHUNG"
                   data-testid="general-blue-name"
                 />
               </Field>
               <Field label="Country code">
-                <div className="flex items-center gap-2">
+                <div className="flex min-w-0 items-center gap-2">
                   <CountryFlag code={blueCode} className="w-9 rounded-[3px] ring-1 ring-white/30 shadow-sm" />
-                  <Input maxLength={3} value={blueCode} onChange={e => setBlueCode(e.target.value.toUpperCase())} placeholder="MAR" />
+                  <Input className="min-w-0" maxLength={3} value={blueCode} onChange={e => setBlueCode(e.target.value.toUpperCase())} placeholder="MAR" />
                 </div>
                 <div className="mt-1.5 flex flex-wrap gap-1">
                   {(['MAR', 'TUN', 'ALG', 'FRA', 'ESP', 'KOR'] as const).map(c => (
@@ -157,16 +164,17 @@ export function GeneralMatchDialog({
               <p className="text-[10px] font-black uppercase tracking-widest text-[#ff8b96]">Red Corner (Hong)</p>
               <Field label="Corner / Fighter name">
                 <Input
-                  value={redName}
+                  value={fixedNames ? 'HONG' : redName}
+                  readOnly={fixedNames}
                   onChange={e => setRedName(e.target.value)}
                   placeholder="HONG"
                   data-testid="general-red-name"
                 />
               </Field>
               <Field label="Country code">
-                <div className="flex items-center gap-2">
+                <div className="flex min-w-0 items-center gap-2">
                   <CountryFlag code={redCode} className="w-9 rounded-[3px] ring-1 ring-white/30 shadow-sm" />
-                  <Input maxLength={3} value={redCode} onChange={e => setRedCode(e.target.value.toUpperCase())} placeholder="MAR" />
+                  <Input className="min-w-0" maxLength={3} value={redCode} onChange={e => setRedCode(e.target.value.toUpperCase())} placeholder="MAR" />
                 </div>
                 <div className="mt-1.5 flex flex-wrap gap-1">
                   {(['MAR', 'TUN', 'ALG', 'FRA', 'ESP', 'KOR'] as const).map(c => (
@@ -228,7 +236,7 @@ export function GeneralMatchDialog({
             </Field>
           </div>
 
-          <div className="grid gap-3 sm:grid-cols-2">
+          <div className="grid min-w-0 grid-cols-1 gap-3 sm:grid-cols-2">
             <Field label="Scoreboard header label">
               <Input value={categoryName} onChange={e => setCategoryName(e.target.value)} placeholder="General Match" />
             </Field>
@@ -250,12 +258,12 @@ export function GeneralMatchDialog({
             )}
           </div>
 
-          <div className="flex justify-end gap-2 pt-1">
+          <div className="flex flex-wrap justify-end gap-2 pt-1">
             <Button type="button" variant="ghost" onClick={() => setOpen(false)}>
               Cancel
             </Button>
             <Button type="submit" disabled={submitting} data-testid="submit-general-match">
-              <Play /> {submitting ? 'Creating…' : `Start ${blueName.trim() || 'CHUNG'} vs ${redName.trim() || 'HONG'}`}
+              <Play /> {submitting ? 'Creating…' : `Start ${fixedNames ? 'CHUNG' : blueName.trim() || 'CHUNG'} vs ${fixedNames ? 'HONG' : redName.trim() || 'HONG'}`}
             </Button>
           </div>
         </form>

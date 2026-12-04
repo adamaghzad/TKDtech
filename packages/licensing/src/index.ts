@@ -68,9 +68,27 @@ export const licensePayloadSchemaV2 = z.object({
   tournamentQuota: licenseQuotaField,
 }).strict().superRefine(validateLicenseDates);
 
+// Version 3 explicitly signs the quota window, allowing monthly plans without
+// changing the meaning of existing v1/v2 licenses already in circulation.
+export const licensePayloadSchemaV3 = z.object({
+  version: z.literal(3),
+  keyId: z.string().regex(/^TKD-[A-Z0-9-]{6,80}$/),
+  licenseId: z.string().regex(/^LIC-[A-Z0-9-]{6,100}$/),
+  clubName: z.string().trim().min(2).max(180),
+  plan: z.enum(desktopLicensePlans),
+  deviceCode: installationCodeSchema,
+  issuedAt: isoDateTime,
+  notBefore: isoDateTime,
+  expiresAt: isoDateTime,
+  matchQuota: licenseQuotaField,
+  tournamentQuota: licenseQuotaField,
+  tournamentQuotaPeriod: z.literal('CALENDAR_MONTH'),
+}).strict().superRefine(validateLicenseDates);
+
 export type DesktopLicensePayloadV1 = z.infer<typeof licensePayloadSchema>;
 export type DesktopLicensePayloadV2 = z.infer<typeof licensePayloadSchemaV2>;
-export type DesktopLicensePayload = DesktopLicensePayloadV1 | DesktopLicensePayloadV2;
+export type DesktopLicensePayloadV3 = z.infer<typeof licensePayloadSchemaV3>;
+export type DesktopLicensePayload = DesktopLicensePayloadV1 | DesktopLicensePayloadV2 | DesktopLicensePayloadV3;
 export type LicenseEvaluationStatus = 'ACTIVE' | 'MALFORMED' | 'WRONG_KEY' | 'INVALID_SIGNATURE' | 'DEVICE_MISMATCH' | 'NOT_YET_VALID' | 'EXPIRED';
 export type LicenseEvaluation =
   | { status: 'ACTIVE'; payload: DesktopLicensePayload }
@@ -98,11 +116,11 @@ export function installationCodeFor(installationId: string, machineId: string): 
 }
 
 export function signDesktopLicense(payloadInput: DesktopLicensePayload, key: LicenseSigningKey): string {
-  const payload = payloadInput.version === 1 ? licensePayloadSchema.parse(payloadInput) : licensePayloadSchemaV2.parse(payloadInput);
+  const payload = payloadInput.version === 1 ? licensePayloadSchema.parse(payloadInput) : payloadInput.version === 2 ? licensePayloadSchemaV2.parse(payloadInput) : licensePayloadSchemaV3.parse(payloadInput);
   if (payload.keyId !== key.keyId) throw new Error('License payload and signing key identifiers differ.');
   const encodedPayload = Buffer.from(JSON.stringify(payload), 'utf8').toString('base64url');
   const signature = sign(null, Buffer.from(encodedPayload, 'ascii'), key.privateKeyPem).toString('base64url');
-  return `${payloadInput.version === 1 ? 'tkd1' : 'tkd2'}.${encodedPayload}.${signature}`;
+  return `${payloadInput.version === 1 ? 'tkd1' : payloadInput.version === 2 ? 'tkd2' : 'tkd3'}.${encodedPayload}.${signature}`;
 }
 
 function decodeSegment(segment: string): Buffer | null {
@@ -120,7 +138,7 @@ export function evaluateDesktopLicense(
   const token = tokenInput.replace(/^\uFEFF/, '').trim();
   if (!token || token.length > 16_384) return { status: 'MALFORMED' };
   const parts = token.split('.');
-  if (parts.length !== 3 || (parts[0] !== 'tkd1' && parts[0] !== 'tkd2')) return { status: 'MALFORMED' };
+  if (parts.length !== 3 || (parts[0] !== 'tkd1' && parts[0] !== 'tkd2' && parts[0] !== 'tkd3')) return { status: 'MALFORMED' };
   const encodedPayload = parts[1]!;
   const encodedSignature = parts[2]!;
   const payloadBytes = decodeSegment(encodedPayload);
@@ -130,7 +148,7 @@ export function evaluateDesktopLicense(
   let parsed: DesktopLicensePayload;
   try {
     const decodedPayload = JSON.parse(payloadBytes.toString('utf8'));
-    parsed = parts[0] === 'tkd1' ? licensePayloadSchema.parse(decodedPayload) : licensePayloadSchemaV2.parse(decodedPayload);
+    parsed = parts[0] === 'tkd1' ? licensePayloadSchema.parse(decodedPayload) : parts[0] === 'tkd2' ? licensePayloadSchemaV2.parse(decodedPayload) : licensePayloadSchemaV3.parse(decodedPayload);
   } catch {
     return { status: 'MALFORMED' };
   }

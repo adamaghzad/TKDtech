@@ -10,6 +10,7 @@ import {
   installationCodeSchema,
   licensePayloadSchema,
   licensePayloadSchemaV2,
+  licensePayloadSchemaV3,
   normalizeInstallationCode,
   planQuotaDefaults,
   signDesktopLicense,
@@ -33,6 +34,7 @@ export const licenseDeliveryInputSchema = z.object({
   expires: z.string().date(),
   matchQuota: z.number().int().min(0).max(1_000_000).nullable().optional(),
   tournamentQuota: z.number().int().min(0).max(1_000).nullable().optional(),
+  monthlyPlanV3: z.boolean().optional(),
   paymentConfirmed: z.boolean().refine((value) => value, 'Confirm payment before issuing the license.'),
 }).strict();
 
@@ -72,6 +74,7 @@ export interface LicenseEmail {
   matchQuota: number | null;
   tournamentQuota: number | null;
   token: string;
+  tournamentQuotaPeriod?: 'CALENDAR_MONTH' | 'ROLLING_YEAR';
 }
 
 export interface LicenseEmailSender {
@@ -144,7 +147,7 @@ export function buildLicenseEmail(message: LicenseEmail, from: string) {
       `License ID: ${message.licenseId}`,
       `Plan: ${message.plan.replaceAll('_', ' ')}`,
       ...(message.matchQuota !== null ? [`Match allowance: ${message.matchQuota} started matches per calendar month`] : []),
-      ...(message.tournamentQuota !== null ? [`Tournament allowance: ${message.tournamentQuota} new tournaments per rolling 12 months`] : []),
+      ...(message.tournamentQuota !== null ? [`Tournament allowance: ${message.tournamentQuota} new tournaments per ${message.tournamentQuotaPeriod === 'CALENDAR_MONTH' ? 'calendar month' : 'rolling 12 months'}`] : []),
       `Valid until: ${expiry} (end of day UTC)`,
       `Installation code: ${message.deviceCode}`,
       '',
@@ -258,10 +261,12 @@ export class LicenseDeliveryService {
     if (requestKey.length < 8 || requestKey.length > 100) throw new HttpError(400, 'INVALID_IDEMPOTENCY_KEY', 'A valid approval request key is required.');
     const expiresAt = new Date(`${values.expires}T23:59:59.999Z`).toISOString();
     if (Date.parse(expiresAt) <= this.now()) throw new HttpError(400, 'LICENSE_EXPIRY_INVALID', 'The paid license expiry must be in the future.');
-    const quotaDefaults = planQuotaDefaults[values.plan];
+    const newPlanDefaults = { SALLE: { matchQuota: 200, tournamentQuota: 1 }, SALLE_PLUS: { matchQuota: 500, tournamentQuota: 2 }, SALLE_PRO: { matchQuota: 1000, tournamentQuota: 5 } } as const;
+    if (values.monthlyPlanV3 && !(values.plan in newPlanDefaults)) throw new HttpError(400, 'INVALID_MONTHLY_PLAN', 'Monthly v3 is only available for Salle, Salle+ and Salle Pro.');
+    const quotaDefaults = values.monthlyPlanV3 ? newPlanDefaults[values.plan as keyof typeof newPlanDefaults] : planQuotaDefaults[values.plan];
     const matchQuota = values.matchQuota === undefined ? quotaDefaults.matchQuota : values.matchQuota;
     const tournamentQuota = values.tournamentQuota === undefined ? quotaDefaults.tournamentQuota : values.tournamentQuota;
-    const requestHash = createHash('sha256').update(JSON.stringify([values.clubName, values.clientEmail, values.plan, values.deviceCode, values.expires, matchQuota, tournamentQuota])).digest('hex');
+    const requestHash = createHash('sha256').update(JSON.stringify([values.clubName, values.clientEmail, values.plan, values.deviceCode, values.expires, matchQuota, tournamentQuota, ...(values.monthlyPlanV3 ? ['MONTHLY_V3'] : [])])).digest('hex');
     const duplicate = this.findDuplicate(actor.id, requestKey, requestHash);
     if (duplicate) return { delivery: duplicate, duplicate: true };
     const configuration = this.configuration();
@@ -273,7 +278,9 @@ export class LicenseDeliveryService {
     // on desktop builds up to 1.2.24. SALLE_PRO or custom quotas require version 2.
     const useV2 = values.plan === 'SALLE_PRO' || matchQuota !== quotaDefaults.matchQuota || tournamentQuota !== quotaDefaults.tournamentQuota;
     const licenseId = `LIC-${new Date(now).getUTCFullYear()}-${randomBytes(6).toString('hex').toUpperCase()}`;
-    const payload: DesktopLicensePayload = useV2
+    const payload: DesktopLicensePayload = values.monthlyPlanV3
+      ? licensePayloadSchemaV3.parse({ version: 3, keyId: this.verificationKey.keyId, licenseId, clubName: values.clubName, plan: values.plan, deviceCode: values.deviceCode, issuedAt: new Date(now).toISOString(), notBefore: new Date(now - 5 * 60_000).toISOString(), expiresAt, matchQuota, tournamentQuota, tournamentQuotaPeriod: 'CALENDAR_MONTH' })
+      : useV2
       ? licensePayloadSchemaV2.parse({
         version: 2 as const,
         keyId: this.verificationKey.keyId,
@@ -323,6 +330,7 @@ export class LicenseDeliveryService {
         expiresAt: payload.expiresAt,
         matchQuota,
         tournamentQuota,
+        tournamentQuotaPeriod: payload.version === 3 ? 'CALENDAR_MONTH' : 'ROLLING_YEAR',
         token,
       });
       const sentAt = new Date(this.now()).toISOString();

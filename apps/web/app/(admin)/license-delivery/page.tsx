@@ -25,6 +25,7 @@ const schema = z.object({
   expires: z.string().date('Choose the paid-until date.').refine((value) => Date.parse(`${value}T23:59:59.999Z`) > Date.now(), 'The paid-until date must be in the future.'),
   matchQuota: quotaInput,
   tournamentQuota: quotaInput,
+  monthlyPlanV3: z.boolean(),
   paymentConfirmed: z.boolean().refine((value) => value, 'Confirm payment before issuing the license.'),
 });
 type Values = z.infer<typeof schema>;
@@ -71,7 +72,7 @@ const quotaDefaults: Record<typeof plans[number], { matchQuota: number | null; t
 
 function quotaSummary(matchQuota: number | null, tournamentQuota: number | null): string {
   const matches = matchQuota === null ? 'matchs illimités' : `${matchQuota} matchs/mois`;
-  const tournaments = tournamentQuota === null ? 'tournois illimités' : `${tournamentQuota} tournoi(s)/12 mois`;
+  const tournaments = tournamentQuota === null ? 'tournois illimités' : `${tournamentQuota} tournoi(s) (période selon licence)`;
   return `${matches} · ${tournaments}`;
 }
 
@@ -82,13 +83,17 @@ export default function LicenseDeliveryPage() {
   const { toast } = useToast();
   const [submitError, setSubmitError] = useState('');
   const [plan, setPlan] = useState<typeof plans[number]>('SALLE');
+  const [monthlyV3, setMonthlyV3] = useState(false);
+  const monthlyDefaults: Record<string, { matchQuota: number; tournamentQuota: number }> = { SALLE: { matchQuota: 200, tournamentQuota: 1 }, SALLE_PLUS: { matchQuota: 500, tournamentQuota: 2 }, SALLE_PRO: { matchQuota: 1000, tournamentQuota: 5 } };
+  const currentDefaults = monthlyV3 && monthlyDefaults[plan] ? monthlyDefaults[plan] : quotaDefaults[plan];
   const [lastDelivery, setLastDelivery] = useState<Delivery | null>(null);
   const { register, handleSubmit, reset, setValue, formState: { errors, isSubmitting } } = useForm<Values>({
     resolver: zodResolver(schema),
-    defaultValues: { clubName: '', clientEmail: '', plan: 'SALLE', deviceCode: '', expires: defaultExpiry(), matchQuota: '', tournamentQuota: '', paymentConfirmed: false },
+    defaultValues: { clubName: '', clientEmail: '', plan: 'SALLE', deviceCode: '', expires: defaultExpiry(), matchQuota: '', tournamentQuota: '', monthlyPlanV3: false, paymentConfirmed: false },
   });
 
   const planField = register('plan');
+  const monthlyField = register('monthlyPlanV3');
   if (!owner) return <Card><CardContent className="flex items-start gap-3"><LockKeyhole className="mt-0.5 size-5 shrink-0 text-timer" /><div><h2 className="font-semibold">Owner access required</h2><p className="mt-1 text-sm text-muted">Only the TKDTech business owner can issue and email desktop licenses.</p></div></CardContent></Card>;
   if (loading) return <Loading label="Loading license delivery…" />;
   if (error) return <ErrorState error={error} retry={refresh} />;
@@ -104,7 +109,7 @@ export default function LicenseDeliveryPage() {
       setLastDelivery(result.delivery);
       if (result.delivery.status === 'SENT') {
         toast(result.duplicate ? 'License already sent' : 'License emailed', `${result.delivery.licenseId} · ${result.delivery.clientEmail}`);
-        reset({ clubName: '', clientEmail: '', plan: values.plan, deviceCode: '', expires: values.expires, matchQuota: '', tournamentQuota: '', paymentConfirmed: false });
+        reset({ clubName: '', clientEmail: '', plan: values.plan, deviceCode: '', expires: values.expires, matchQuota: '', tournamentQuota: '', monthlyPlanV3: values.monthlyPlanV3, paymentConfirmed: false });
       } else if (result.delivery.status === 'FAILED') {
         setSubmitError('The previous delivery was not confirmed. Check the email configuration and submit a new approval.');
       }
@@ -144,12 +149,13 @@ export default function LicenseDeliveryPage() {
                 </div>
               </Field>
             </div>
+            <label className="flex items-start gap-3 rounded-xl border border-primary/30 bg-primary/5 p-4"><input type="checkbox" className="mt-1 size-4" {...monthlyField} onChange={(event) => { void monthlyField.onChange(event); setMonthlyV3(event.target.checked); }} /><span className="text-sm">New monthly plans (v3)<span className="mt-1 block text-xs text-muted">Requires a desktop build supporting tkd3. Old desktop versions cannot activate it. Existing licenses are not changed.</span></span></label>
             <div className="grid gap-4 md:grid-cols-2">
-              <Field label="Match allowance (per month)" hint={quotaDefaults[plan]?.matchQuota === null ? 'Plan default: unlimited. Enter a number to cap started matches per calendar month.' : `Plan default: ${quotaDefaults[plan]?.matchQuota} matches/month. Leave empty to use it.`} error={errors.matchQuota?.message}>
-                <Input inputMode="numeric" placeholder={quotaDefaults[plan]?.matchQuota === null ? 'illimité' : String(quotaDefaults[plan]?.matchQuota)} {...register('matchQuota')} />
+              <Field label="Match allowance (per month)" hint={currentDefaults?.matchQuota === null ? 'Plan default: unlimited. Enter a number to cap started matches per calendar month.' : `Plan default: ${currentDefaults?.matchQuota} matches/month. Leave empty to use it.`} error={errors.matchQuota?.message}>
+                <Input inputMode="numeric" placeholder={currentDefaults?.matchQuota === null ? 'illimité' : String(currentDefaults?.matchQuota)} {...register('matchQuota')} />
               </Field>
-              <Field label="Tournament allowance (per 12 months)" hint={quotaDefaults[plan]?.tournamentQuota === null ? 'Plan default: unlimited. Enter a number to cap created tournaments per rolling year (max 2 creations/month).' : `Plan default: ${quotaDefaults[plan]?.tournamentQuota} tournament(s)/year. Leave empty to use it.`} error={errors.tournamentQuota?.message}>
-                <Input inputMode="numeric" placeholder={quotaDefaults[plan]?.tournamentQuota === null ? 'illimité' : String(quotaDefaults[plan]?.tournamentQuota)} {...register('tournamentQuota')} />
+              <Field label={monthlyV3 ? 'Tournament allowance (per month)' : 'Tournament allowance (per 12 months)'} hint={monthlyV3 ? `Plan default: ${currentDefaults?.tournamentQuota ?? 'unlimited'} tournaments/month. Leave empty to use it.` : currentDefaults?.tournamentQuota === null ? 'Plan default: unlimited. Enter a number to cap created tournaments per rolling year (max 2 creations/month).' : `Plan default: ${currentDefaults?.tournamentQuota} tournament(s)/year. Leave empty to use it.`} error={errors.tournamentQuota?.message}>
+                <Input inputMode="numeric" placeholder={currentDefaults?.tournamentQuota === null ? 'illimité' : String(currentDefaults?.tournamentQuota)} {...register('tournamentQuota')} />
               </Field>
             </div>
             <label className="flex cursor-pointer items-start gap-3 rounded-xl border border-line/70 bg-black/20 p-4"><input type="checkbox" className="mt-1 size-4 accent-[#2068ff]" {...register('paymentConfirmed')} /><span><span className="block text-sm font-semibold">I confirm payment for this client, plan, computer and paid period.</span><span className="mt-1 block text-xs leading-5 text-muted">This approval creates a signed license. It does not charge a card or collect payment online.</span>{errors.paymentConfirmed && <span className="mt-2 block text-xs text-[#ff8390]">{errors.paymentConfirmed.message}</span>}</span></label>

@@ -47,7 +47,7 @@ export interface DesktopLicenseStatus {
 
 export interface DesktopLicenseUsage {
   matches: { limit: number | null; used: number; resetsAt: string };
-  tournaments: { limit: number | null; used: number; usedThisMonth: number; monthlyLimit: number | null; nextReleaseAt: string | null };
+  tournaments: { limit: number | null; used: number; usedThisMonth: number; monthlyLimit: number | null; nextReleaseAt: string | null; period?: 'CALENDAR_MONTH' | 'ROLLING_YEAR' };
 }
 
 export interface DesktopPlanCapabilities {
@@ -56,12 +56,13 @@ export interface DesktopPlanCapabilities {
   podium: boolean;
   reports: boolean;
   fullJudgingPanel: boolean;
+  fixedGeneralNames: boolean;
 }
 
-export type DesktopPlanFeature = keyof Omit<DesktopPlanCapabilities, 'fullJudgingPanel'>;
+export type DesktopPlanFeature = keyof Omit<DesktopPlanCapabilities, 'fullJudgingPanel' | 'fixedGeneralNames'>;
 
-const FULL_PLAN_CAPABILITIES: DesktopPlanCapabilities = { registrations: true, draws: true, podium: true, reports: true, fullJudgingPanel: true };
-const TRAINING_PLAN_CAPABILITIES: DesktopPlanCapabilities = { registrations: false, draws: false, podium: false, reports: false, fullJudgingPanel: false };
+const FULL_PLAN_CAPABILITIES: DesktopPlanCapabilities = { registrations: true, draws: true, podium: true, reports: true, fullJudgingPanel: true, fixedGeneralNames: false };
+const TRAINING_PLAN_CAPABILITIES: DesktopPlanCapabilities = { registrations: false, draws: false, podium: false, reports: false, fullJudgingPanel: false, fixedGeneralNames: false };
 const PLAN_FEATURE_LABELS: Record<DesktopPlanFeature, string> = {
   registrations: 'Club, category and athlete registrations',
   draws: 'Draw generation and publishing',
@@ -296,7 +297,7 @@ export class DesktopLicenseService {
         expiresAt: payload.expiresAt,
         daysRemaining: Math.max(0, Math.ceil((Date.parse(payload.expiresAt) - this.now()) / 86_400_000)),
       } : null,
-      capabilities: status === 'ACTIVE' && payload?.plan === 'SALLE' ? TRAINING_PLAN_CAPABILITIES : FULL_PLAN_CAPABILITIES,
+      capabilities: status === 'ACTIVE' && payload?.plan === 'SALLE' ? (payload.version === 3 ? { ...TRAINING_PLAN_CAPABILITIES, fullJudgingPanel: true, fixedGeneralNames: true } : TRAINING_PLAN_CAPABILITIES) : FULL_PLAN_CAPABILITIES,
       usage: status === 'ACTIVE' && payload ? this.usage(payload) : null,
     };
   }
@@ -349,8 +350,14 @@ export class DesktopLicenseService {
     throw new HttpError(403, 'PLAN_UPGRADE_REQUIRED', `${PLAN_FEATURE_LABELS[feature]} are not part of the Salle training plan. Upgrade to Salle+ (tournaments included) to unlock them.`);
   }
 
+  assertGeneralMatchNames(blueName?: string, redName?: string): void {
+    const payload = this.activePayload();
+    if (!this.required || payload?.version !== 3 || payload.plan !== 'SALLE') return;
+    if ((blueName && blueName.trim() !== 'CHUNG') || (redName && redName.trim() !== 'HONG')) throw new HttpError(403, 'PLAN_FIXED_FIGHTER_NAMES', 'The Salle plan uses fixed fighter names CHUNG and HONG.');
+  }
+
   assertJudgePairing(role: string): void {
-    if (!this.trainingOnly()) return;
+    if (!this.trainingOnly() || this.activePayload()?.version === 3) return;
     if (role === 'J2' || role === 'J3') {
       throw new HttpError(403, 'PLAN_UPGRADE_REQUIRED', 'Corner judges J2 and J3 are part of the full judging panel. The Salle training plan includes single-judge scoring (J1) and the referee controller.');
     }
@@ -390,7 +397,7 @@ export class DesktopLicenseService {
   }
 
   private resolveQuotas(payload: DesktopLicensePayload): PlanQuotaDefaults {
-    if (payload.version === 2) return { matchQuota: payload.matchQuota, tournamentQuota: payload.tournamentQuota };
+    if (payload.version === 2 || payload.version === 3) return { matchQuota: payload.matchQuota, tournamentQuota: payload.tournamentQuota };
     return planQuotaDefaults[payload.plan];
   }
 
@@ -423,6 +430,23 @@ export class DesktopLicenseService {
     const ledger = (this.db.prepare(`SELECT COUNT(*) AS n FROM plan_usage_ledger l WHERE l.kind='TOURNAMENT_CREATED' AND l.occurred_at>=? AND EXISTS(SELECT 1 FROM tournaments t WHERE t.id=l.ref_id)`).get(sinceIso) as { n: number }).n;
     if (ledger > data) this.reportUsageTamper('TOURNAMENT_CREATED', data, ledger);
     return Math.max(data, ledger);
+  }
+
+  private countMonthlyMatchStarts(monthStart: string): number {
+    const row = this.db.prepare(`SELECT COUNT(*) AS n FROM (
+      SELECT id AS ref_id FROM matches WHERE actual_start_at IS NOT NULL AND actual_start_at >= ?
+      UNION SELECT ref_id FROM plan_usage_ledger WHERE kind='MATCH_STARTED' AND period_key=?
+    )`).get(monthStart, monthStart.slice(0, 7)) as { n: number };
+    return row.n;
+  }
+
+  // New monthly plans retain ledger entries even if a tournament is deleted.
+  private countMonthlyTournamentCreations(monthStart: string): number {
+    const row = this.db.prepare(`SELECT COUNT(*) AS n FROM (
+      SELECT id AS ref_id FROM tournaments WHERE created_at >= ?
+      UNION SELECT ref_id FROM plan_usage_ledger WHERE kind='TOURNAMENT_CREATED' AND period_key=?
+    )`).get(monthStart, monthStart.slice(0, 7)) as { n: number };
+    return row.n;
   }
 
   private reportUsageTamper(kind: string, dataCount: number, ledgerCount: number): void {
@@ -474,14 +498,16 @@ export class DesktopLicenseService {
     const windowStart = new Date(now - 365 * 86_400_000).toISOString();
     const quotas = this.resolveQuotas(payload);
     const tournamentsLimited = quotas.tournamentQuota !== null;
-    const oldest = tournamentsLimited ? this.oldestCreatedTournamentAt(windowStart) : null;
+    const monthly = payload.version === 3;
+    const oldest = tournamentsLimited && !monthly ? this.oldestCreatedTournamentAt(windowStart) : null;
     return {
-      matches: { limit: quotas.matchQuota, used: this.countStartedMatches(monthStart), resetsAt: this.nextMonthStartIso(now) },
+      matches: { limit: quotas.matchQuota, used: payload.version === 3 ? this.countMonthlyMatchStarts(monthStart) : this.countStartedMatches(monthStart), resetsAt: this.nextMonthStartIso(now) },
       tournaments: {
+        period: monthly ? 'CALENDAR_MONTH' : 'ROLLING_YEAR',
         limit: quotas.tournamentQuota,
-        used: tournamentsLimited ? this.countCreatedTournaments(windowStart) : 0,
-        usedThisMonth: tournamentsLimited ? this.countCreatedTournaments(monthStart) : 0,
-        monthlyLimit: quotas.tournamentQuota !== null && quotas.tournamentQuota > 0 ? TOURNAMENT_MONTHLY_CREATION_LIMIT : null,
+        used: tournamentsLimited ? (monthly ? this.countMonthlyTournamentCreations(monthStart) : this.countCreatedTournaments(windowStart)) : 0,
+        usedThisMonth: tournamentsLimited ? (monthly ? this.countMonthlyTournamentCreations(monthStart) : this.countCreatedTournaments(monthStart)) : 0,
+        monthlyLimit: monthly ? quotas.tournamentQuota : quotas.tournamentQuota !== null && quotas.tournamentQuota > 0 ? TOURNAMENT_MONTHLY_CREATION_LIMIT : null,
         nextReleaseAt: oldest ? new Date(Date.parse(oldest) + 365 * 86_400_000).toISOString() : null,
       },
     };
@@ -493,6 +519,12 @@ export class DesktopLicenseService {
     const payload = this.activePayload();
     if (!payload) {
       this.assertNewWork();
+      return;
+    }
+    if (payload.version === 3) {
+      if (payload.tournamentQuota !== null && this.countMonthlyTournamentCreations(this.monthStartIso(this.now())) >= payload.tournamentQuota) {
+        throw new HttpError(403, 'PLAN_TOURNAMENT_MONTHLY_LIMIT', `This license allows ${payload.tournamentQuota} tournament(s) per calendar month. The counter resets on ${this.nextMonthStartIso(this.now()).slice(0, 10)} UTC.`);
+      }
       return;
     }
     if (payload.plan === 'SALLE') {
@@ -521,7 +553,7 @@ export class DesktopLicenseService {
     const quotas = this.resolveQuotas(payload);
     if (quotas.matchQuota === null) return;
     const now = this.now();
-    if (this.countStartedMatches(this.monthStartIso(now)) >= quotas.matchQuota) {
+    if ((payload.version === 3 ? this.countMonthlyMatchStarts(this.monthStartIso(now)) : this.countStartedMatches(this.monthStartIso(now))) >= quotas.matchQuota) {
       throw new HttpError(403, 'PLAN_MATCH_QUOTA_EXCEEDED', `The plan's match allowance is used: ${quotas.matchQuota} match(es) started this calendar month. A running match is never interrupted. The counter resets on ${this.nextMonthStartIso(now).slice(0, 10)} — or upgrade to Salle+ for unlimited matches.`);
     }
   }

@@ -9,7 +9,7 @@ function UsageCounters({ license }: { license: DesktopLicenseStatus }) {
   const usage = license.usage;
   if (!usage) return null;
   const matchCounter = usage.matches.limit === null ? null : { limit: usage.matches.limit, used: usage.matches.used, resetsAt: usage.matches.resetsAt };
-  const tournamentCounter = usage.tournaments.limit === null ? null : { limit: usage.tournaments.limit, used: usage.tournaments.used, nextReleaseAt: usage.tournaments.nextReleaseAt };
+  const tournamentCounter = usage.tournaments.limit === null ? null : { limit: usage.tournaments.limit, used: usage.tournaments.used, nextReleaseAt: usage.tournaments.nextReleaseAt, period: usage.tournaments.period };
   if (!matchCounter && !tournamentCounter) return null;
   const matchNearLimit = matchCounter && matchCounter.limit > 0 && matchCounter.used >= Math.ceil(matchCounter.limit * 0.8);
   const tournamentNearLimit = tournamentCounter && tournamentCounter.used >= tournamentCounter.limit;
@@ -25,7 +25,7 @@ function UsageCounters({ license }: { license: DesktopLicenseStatus }) {
       )}
       {tournamentCounter && (
         <span className={tournamentNearLimit ? 'text-[#e4e992]' : undefined}>
-          Tournois (12 mois) : {tournamentCounter.used}/{tournamentCounter.limit}
+          Tournois ({tournamentCounter.period === 'CALENDAR_MONTH' ? 'ce mois' : '12 mois'}) : {tournamentCounter.used}/{tournamentCounter.limit}
           {tournamentCounter.nextReleaseAt && <span className="ml-1 font-normal opacity-60">(place libre le {new Date(tournamentCounter.nextReleaseAt).toLocaleDateString('fr-FR')})</span>}
         </span>
       )}

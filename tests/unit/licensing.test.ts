@@ -50,6 +50,18 @@ describe('desktop license cryptography', () => {
     }
   });
 
+  it('signs and verifies v3 licenses without accepting a changed period', () => {
+    const key = keys();
+    const base = fixture();
+    const payload = { ...base, version: 3 as const, plan: 'SALLE' as const, matchQuota: 200, tournamentQuota: 1, tournamentQuotaPeriod: 'CALENDAR_MONTH' as const };
+    const token = signDesktopLicense(payload, key.signing);
+    expect(token.startsWith('tkd3.')).toBe(true);
+    expect(evaluateDesktopLicense(token, key.verification, payload.deviceCode, now)).toEqual({ status: 'ACTIVE', payload });
+    const [prefix, , signature] = token.split('.');
+    const changed = { ...payload, tournamentQuota: 10 };
+    expect(evaluateDesktopLicense(`${prefix}.${Buffer.from(JSON.stringify(changed)).toString('base64url')}.${signature}`, key.verification, payload.deviceCode, now).status).toBe('INVALID_SIGNATURE');
+  });
+
   it('rejects a modified payload even when the original signature is retained', () => {
     const key = keys();
     const payload = fixture();
