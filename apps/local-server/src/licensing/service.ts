@@ -20,6 +20,7 @@ import { productionLicenseKey } from '../../../../packages/licensing/src/key';
 import type { SqliteDatabase } from '../persistence/database';
 import { audit } from '../persistence/audit';
 import { HttpError } from '../http';
+import { MatchCreditStore } from './match-credit-store';
 
 export type DesktopLicenseState = 'NOT_REQUIRED' | 'UNLICENSED' | 'ACTIVE' | 'EXPIRED' | 'DEVICE_MISMATCH' | 'NOT_YET_VALID' | 'INVALID';
 export type LicenseBinding = 'MACHINE_AND_INSTALLATION' | 'INSTALLATION_ONLY';
@@ -466,8 +467,34 @@ export class DesktopLicenseService {
     }
   }
 
+  private creditStore(): MatchCreditStore {
+    return new MatchCreditStore(this.db, this.verificationKey, this.identity().code, this.now);
+  }
+
+  creditBalances() {
+    if (!this.required) return [];
+    return this.creditStore().balances();
+  }
+
+  importMatchCredit(token: string) {
+    if (!this.required || !this.activePayload()) throw new HttpError(403, 'LICENSE_REQUIRED', 'An active desktop license is required to import match credits.');
+    return this.db.transaction(() => {
+      const grant = this.creditStore().importGrant(token);
+      audit(this.db, { action: 'MATCH_CREDIT_IMPORTED', entityType: 'match_credit', entityId: grant.grantId, after: { quantity: grant.quantity, expiresAt: grant.expiresAt } });
+      return grant;
+    })();
+  }
+
   /** Records a billable match start in the append-only usage ledger (called by the match engine inside the start transaction). */
   recordMatchStart(matchId: string): void {
+    if (this.required) {
+      const payload = this.activePayload();
+      if (!payload) throw new HttpError(403, 'LICENSE_REQUIRED', 'An active desktop license is required to start a match.');
+      const quota = this.resolveQuotas(payload).matchQuota;
+      const since = this.monthStartIso(this.now());
+      const usedIncludingCurrent = payload.version === 3 ? this.countMonthlyMatchStarts(since) : this.countStartedMatches(since);
+      if (quota !== null && usedIncludingCurrent > quota) this.creditStore().spendForFirstStart(matchId);
+    }
     this.recordUsage('MATCH_STARTED', matchId);
   }
 
@@ -553,8 +580,8 @@ export class DesktopLicenseService {
     const quotas = this.resolveQuotas(payload);
     if (quotas.matchQuota === null) return;
     const now = this.now();
-    if ((payload.version === 3 ? this.countMonthlyMatchStarts(this.monthStartIso(now)) : this.countStartedMatches(this.monthStartIso(now))) >= quotas.matchQuota) {
-      throw new HttpError(403, 'PLAN_MATCH_QUOTA_EXCEEDED', `The plan's match allowance is used: ${quotas.matchQuota} match(es) started this calendar month. A running match is never interrupted. The counter resets on ${this.nextMonthStartIso(now).slice(0, 10)} — or upgrade to Salle+ for unlimited matches.`);
+    if ((payload.version === 3 ? this.countMonthlyMatchStarts(this.monthStartIso(now)) : this.countStartedMatches(this.monthStartIso(now))) >= quotas.matchQuota && !this.creditStore().balances().some(grant => grant.remaining > 0)) {
+      throw new HttpError(403, 'PLAN_MATCH_QUOTA_EXCEEDED', `The plan's match allowance is used: ${quotas.matchQuota} match(es) started this calendar month. A running match is never interrupted. The counter resets on ${this.nextMonthStartIso(now).slice(0, 10)} — or import additional match credits.`);
     }
   }
 }

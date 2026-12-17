@@ -5,6 +5,7 @@ import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { signDesktopLicense, type DesktopLicensePayloadV1, type DesktopLicensePayloadV2 } from '../../packages/licensing/src/index';
 import { DesktopLicenseService } from '../../apps/local-server/src/licensing/service';
+import { signMatchCredit } from '../../packages/licensing/src/match-credit';
 import { LicenseDeliveryService, type LicenseEmail } from '../../apps/local-server/src/licensing/delivery';
 import { openDatabase, type SqliteDatabase } from '../../apps/local-server/src/persistence/database';
 import { HttpError } from '../../apps/local-server/src/http';
@@ -122,6 +123,24 @@ function expectHttpCode(operation: () => void, code: string): void {
 afterEach(() => {
   for (const db of databases.splice(0)) if (db.open) db.close();
   for (const directory of temporaryDirectories.splice(0)) rmSync(directory, { recursive: true, force: true });
+});
+
+describe('match credits with signed monthly licenses', () => {
+  it('uses included allowance first, then one grant per new match, and refuses replay', () => {
+    const db = database(); const licensing = service(db, temporaryDirectory()); const deviceCode = licensing.getStatus().installationCode;
+    licensing.activate(signDesktopLicense({ ...payloadV2(deviceCode), version: 3, plan: 'SALLE_PLUS', matchQuota: 1, tournamentQuota: 2, tournamentQuotaPeriod: 'CALENDAR_MONTH' }, signingKey));
+    const credit = signMatchCredit({ version: 1, keyId: signingKey.keyId, grantId: randomUUID(), deviceCode, quantity: 1, issuedAt: new Date(initialNow - 1000).toISOString(), expiresAt: new Date(initialNow + 86400000).toISOString() }, signingKey);
+    licensing.importMatchCredit(credit);
+    expectHttpCode(() => licensing.importMatchCredit(credit), 'CREDIT_ALREADY_IMPORTED');
+    const [first, second] = startedMatches(db, 2, new Date(initialNow).toISOString());
+    db.prepare('UPDATE matches SET actual_start_at=NULL WHERE id=?').run(second);
+    db.transaction(() => licensing.recordMatchStart(first!))();
+    expect(licensing.creditBalances()[0]?.remaining).toBe(1);
+    expect(() => licensing.assertMatchStart()).not.toThrow();
+    db.transaction(() => { db.prepare('UPDATE matches SET actual_start_at=? WHERE id=?').run(new Date(initialNow).toISOString(), second); licensing.recordMatchStart(second!); })();
+    expect(licensing.creditBalances()[0]?.remaining).toBe(0);
+    expectHttpCode(() => licensing.assertMatchStart(), 'PLAN_MATCH_QUOTA_EXCEEDED');
+  });
 });
 
 describe('monthly v3 license quotas', () => {
