@@ -153,6 +153,46 @@ describe('match credits with signed monthly licenses', () => {
     expect((db.prepare('SELECT COUNT(*) AS n FROM match_credit_spends WHERE match_id=?').get(seeded.matchId) as {n:number}).n).toBe(1);
   });
 
+  it.each(['v1', 'v2'] as const)('honours signed %s limits and uses paid credits only after the allowance', version => {
+    const db = database(); const license = service(db, temporaryDirectory()); const code = license.getStatus().installationCode;
+    const signed = version === 'v1' ? payload(code, initialNow, {plan:'SALLE'}) : payloadV2(code, {plan:'SALLE_PLUS', matchQuota:2});
+    license.activate(signDesktopLicense(signed, signingKey));
+    const limit = version === 'v1' ? 200 : 2;
+    const credit = signMatchCredit({version:1,keyId:signingKey.keyId,grantId:randomUUID(),deviceCode:code,quantity:1,issuedAt:new Date(initialNow-1000).toISOString(),expiresAt:new Date(initialNow+86400000).toISOString()},signingKey);
+    license.importMatchCredit(credit);
+    const matches = startedMatches(db, limit+1, new Date(initialNow).toISOString());
+    db.prepare('UPDATE matches SET actual_start_at=NULL WHERE id=?').run(matches[limit]);
+    expect(()=>license.assertMatchStart()).not.toThrow();
+    db.transaction(()=>{ db.prepare('UPDATE matches SET actual_start_at=? WHERE id=?').run(new Date(initialNow).toISOString(),matches[limit]); license.recordMatchStart(matches[limit]!); })();
+    expect(license.creditBalances()[0]?.remaining).toBe(0);
+    expectHttpCode(()=>license.assertMatchStart(),'PLAN_MATCH_QUOTA_EXCEEDED');
+  });
+
+  it('retains expired legacy tournament continuation without spending credits, but requires renewal for new v3 starts', () => {
+    for (const version of ['v1', 'v2', 'v3'] as const) {
+      const db=database(); let clock=initialNow; const license=service(db,temporaryDirectory(),()=>clock); const code=license.getStatus().installationCode;
+      const base=payloadV2(code,{expiresAt:new Date(clock+86400000).toISOString(),matchQuota:1});
+      const signed=version==='v1'?payload(code,clock,{expiresAt:base.expiresAt}):version==='v2'?base:{...base,version:3 as const,tournamentQuotaPeriod:'CALENDAR_MONTH' as const};
+      license.activate(signDesktopLicense(signed,signingKey)); const active=tournament(db,'IN_PROGRESS'); clock+=2*86400000;
+      expect(()=>license.assertTournamentWork(active)).not.toThrow();
+      if(version==='v3') expectHttpCode(()=>license.assertMatchStart(),'LICENSE_EXPIRED');
+      else { expect(()=>license.assertMatchStart()).not.toThrow(); expect(()=>license.recordMatchStart(randomUUID())).not.toThrow(); }
+      expectHttpCode(()=>license.importMatchCredit('invalid'),'LICENSE_REQUIRED');
+    }
+  });
+
+  it('resets v3 monthly allowance in UTC while preserving unspent credits', () => {
+    const db=database(); let clock=initialNow; const license=service(db,temporaryDirectory(),()=>clock); const code=license.getStatus().installationCode;
+    license.activate(signDesktopLicense({...payloadV2(code),version:3,plan:'SALLE_PLUS',matchQuota:1,tournamentQuota:2,tournamentQuotaPeriod:'CALENDAR_MONTH'},signingKey));
+    license.importMatchCredit(signMatchCredit({version:1,keyId:signingKey.keyId,grantId:randomUUID(),deviceCode:code,quantity:2,issuedAt:new Date(clock-1000).toISOString(),expiresAt:new Date(clock+20*86400000).toISOString()},signingKey));
+    const [first, second]=startedMatches(db,2,new Date(clock).toISOString()); db.prepare('UPDATE matches SET actual_start_at=NULL WHERE id=?').run(second);
+    license.recordMatchStart(first!);db.prepare('UPDATE matches SET actual_start_at=? WHERE id=?').run(new Date(clock).toISOString(),second);license.recordMatchStart(second!);
+    expect(license.creditBalances()[0]?.remaining).toBe(1);db.prepare('DELETE FROM matches WHERE id=?').run(second);
+    expect(license.creditBalances()[0]?.remaining).toBe(1);
+    clock=Date.parse('2026-11-01T00:00:00.000Z'); expect(license.getStatus().usage?.matches.used).toBe(0);expect(()=>license.assertMatchStart()).not.toThrow();
+    const [november]=startedMatches(db,1,new Date(clock).toISOString());license.recordMatchStart(november!);expect(license.creditBalances()[0]?.remaining).toBe(1);
+  });
+
   it('uses included allowance first, then one grant per new match, and refuses replay', () => {
     const db = database(); const licensing = service(db, temporaryDirectory()); const deviceCode = licensing.getStatus().installationCode;
     licensing.activate(signDesktopLicense({ ...payloadV2(deviceCode), version: 3, plan: 'SALLE_PLUS', matchQuota: 1, tournamentQuota: 2, tournamentQuotaPeriod: 'CALENDAR_MONTH' }, signingKey));
@@ -565,10 +605,10 @@ describe('Plan quotas (match and tournament allowances)', () => {
     expect(() => sallePlus.licensing.assertTournamentCreation()).not.toThrow();
   });
 
-  it('never consults quotas on unlicensed or expired deployments', () => {
+  it('requires a license for match starts except on owner deployments', () => {
     const unlicensed = service(database(), temporaryDirectory());
     expectHttpCode(() => unlicensed.assertTournamentCreation(), 'LICENSE_REQUIRED');
-    expect(() => unlicensed.assertMatchStart()).not.toThrow();
+    expectHttpCode(() => unlicensed.assertMatchStart(), 'LICENSE_REQUIRED');
     const owner = new DesktopLicenseService(database(), { required: false, directory: temporaryDirectory(), machineId: 'SERVICE-TEST-MACHINE', now: () => initialNow, verificationKey });
     expect(() => owner.assertTournamentCreation()).not.toThrow();
     expect(() => owner.assertMatchStart()).not.toThrow();

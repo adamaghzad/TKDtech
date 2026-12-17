@@ -489,7 +489,7 @@ export class DesktopLicenseService {
   recordMatchStart(matchId: string): void {
     if (this.required) {
       const payload = this.activePayload();
-      if (!payload) throw new HttpError(403, 'LICENSE_REQUIRED', 'An active desktop license is required to start a match.');
+      if (!payload) { this.assertMatchStart(); return; }
       const quota = this.resolveQuotas(payload).matchQuota;
       const since = this.monthStartIso(this.now());
       const usedIncludingCurrent = payload.version === 3 ? this.countMonthlyMatchStarts(since) : this.countStartedMatches(since);
@@ -576,7 +576,19 @@ export class DesktopLicenseService {
   assertMatchStart(): void {
     if (!this.required) return;
     const payload = this.activePayload();
-    if (!payload) return;
+    if (!payload) {
+      // Preserve the existing v1/v2 right to finish an in-progress tournament
+      // after expiry, but do not allow new v3 match starts without renewal.
+      const status = this.getStatus();
+      if (status.status === 'EXPIRED') {
+        try {
+          const token = readFileSync(this.licenseFile, 'utf8');
+          const evaluation = evaluateDesktopLicense(token, this.verificationKey, this.identity().code, this.now());
+          if (evaluation.status === 'EXPIRED' && evaluation.payload && evaluation.payload.version !== 3) return;
+        } catch { /* Deny when the expired legacy license cannot be verified. */ }
+      }
+      throw this.denial(status.status);
+    }
     const quotas = this.resolveQuotas(payload);
     if (quotas.matchQuota === null) return;
     const now = this.now();

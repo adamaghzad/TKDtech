@@ -15,6 +15,9 @@ describe('credit grant persistence',()=>{
  it('uses signed quantities and expiry rather than editable database columns',()=>{
   const db=openDatabase(':memory:'); try {const store=new MatchCreditStore(db,verify,device,()=>now);const imported=store.importGrant(grant(1,20));db.prepare('UPDATE match_credit_grants SET quantity=9999, expires_at=? WHERE grant_id=?').run('2099-01-01T00:00:00.000Z',imported.grantId);expect(store.balances()[0]).toMatchObject({quantity:1,remaining:1,expiresAt:imported.expiresAt});db.prepare('UPDATE match_credit_grants SET signed_token=? WHERE grant_id=?').run('invalid',imported.grantId);expect(store.balances()).toEqual([]);} finally {db.close();}
  });
+ it('retains consumption after restarting the store and stops accepting expired grants',()=>{
+  const db=openDatabase(':memory:'); try {let clock=now;const token=grant(2,3);const first=new MatchCreditStore(db,verify,device,()=>clock);first.importGrant(token);first.spendForFirstStart(randomUUID());const restarted=new MatchCreditStore(db,verify,device,()=>clock);expect(restarted.balances()[0]?.remaining).toBe(1);clock=now+3*86400000;expect(restarted.balances()).toEqual([]);expect(()=>restarted.spendForFirstStart(randomUUID())).toThrow(/remain/);} finally {db.close();}
+ });
  it('rolls back a spend when the enclosing match transaction fails',()=>{
   const db=openDatabase(':memory:'); try {const store=new MatchCreditStore(db,verify,device,()=>now);store.importGrant(grant(1,20));expect(()=>db.transaction(()=>{store.spendForFirstStart(randomUUID());throw new Error('failure');})()).toThrow('failure');expect(store.balances()[0]?.remaining).toBe(1);} finally {db.close();}
  });
