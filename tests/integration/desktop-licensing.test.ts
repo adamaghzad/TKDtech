@@ -8,6 +8,9 @@ import { DesktopLicenseService } from '../../apps/local-server/src/licensing/ser
 import { signMatchCredit } from '../../packages/licensing/src/match-credit';
 import { LicenseDeliveryService, type LicenseEmail } from '../../apps/local-server/src/licensing/delivery';
 import { openDatabase, type SqliteDatabase } from '../../apps/local-server/src/persistence/database';
+import { seedDevelopment } from '../../apps/local-server/src/persistence/seed';
+import { TournamentRepository } from '../../apps/local-server/src/persistence/repository';
+import { MatchService } from '../../apps/local-server/src/domain/match-service';
 import { HttpError } from '../../apps/local-server/src/http';
 import type { Actor } from '../../apps/local-server/src/types';
 
@@ -126,6 +129,30 @@ afterEach(() => {
 });
 
 describe('match credits with signed monthly licenses', () => {
+  it('charges atomically through the actual match engine and does not charge resumes', () => {
+    const db = database(); const seeded = seedDevelopment(db)!; const now = Date.now(); const licensing = service(db, temporaryDirectory(), () => now);
+    const profile = db.prepare('SELECT id FROM profiles LIMIT 1').get() as {id:string};
+    const actor: Actor = { id: profile.id, role: 'SUPER_ADMIN', tournamentIds: [seeded.tournamentId] };
+    db.prepare("UPDATE matches SET state='READY', actual_start_at=NULL WHERE id=?").run(seeded.matchId);
+    const monthStart = new Date(Date.UTC(new Date(now).getUTCFullYear(), new Date(now).getUTCMonth(), 1)).toISOString();
+    const used = (db.prepare('SELECT COUNT(*) AS n FROM matches WHERE actual_start_at>=?').get(monthStart) as {n:number}).n;
+    const code = licensing.getStatus().installationCode;
+    licensing.activate(signDesktopLicense({ ...payloadV2(code, {}, now), version:3, plan:'SALLE_PLUS', matchQuota:Math.max(1,used), tournamentQuota:2, tournamentQuotaPeriod:'CALENDAR_MONTH' }, signingKey));
+    if (used === 0) ledgerUsage(db, 'MATCH_STARTED', [randomUUID()], new Date(now).toISOString());
+    licensing.importMatchCredit(signMatchCredit({version:1,keyId:signingKey.keyId,grantId:randomUUID(),deviceCode:code,quantity:1,issuedAt:new Date(now-1000).toISOString(),expiresAt:new Date(now+86400000).toISOString()},signingKey));
+    const repository = new TournamentRepository(db);
+    const failing = new MatchService(db, repository, {assertMatchStart:()=>licensing.assertMatchStart(),recordMatchStart:id=>{licensing.recordMatchStart(id);throw new Error('simulated failure');}});
+    expect(()=>failing.execute(actor,seeded.matchId,{type:'START'})).toThrow('simulated failure');
+    expect(licensing.creditBalances()[0]?.remaining).toBe(1);
+    expect(db.prepare('SELECT actual_start_at FROM matches WHERE id=?').get(seeded.matchId)).toMatchObject({actual_start_at:null});
+    const engine = new MatchService(db, repository, {assertMatchStart:()=>licensing.assertMatchStart(),recordMatchStart:id=>licensing.recordMatchStart(id)});
+    const key = randomUUID(); engine.execute(actor,seeded.matchId,{type:'START'},key); engine.execute(actor,seeded.matchId,{type:'START'},key);
+    expect(licensing.creditBalances()[0]?.remaining).toBe(0);
+    engine.execute(actor,seeded.matchId,{type:'PAUSE'}); engine.execute(actor,seeded.matchId,{type:'RESUME'});
+    expect(licensing.creditBalances()[0]?.remaining).toBe(0);
+    expect((db.prepare('SELECT COUNT(*) AS n FROM match_credit_spends WHERE match_id=?').get(seeded.matchId) as {n:number}).n).toBe(1);
+  });
+
   it('uses included allowance first, then one grant per new match, and refuses replay', () => {
     const db = database(); const licensing = service(db, temporaryDirectory()); const deviceCode = licensing.getStatus().installationCode;
     licensing.activate(signDesktopLicense({ ...payloadV2(deviceCode), version: 3, plan: 'SALLE_PLUS', matchQuota: 1, tournamentQuota: 2, tournamentQuotaPeriod: 'CALENDAR_MONTH' }, signingKey));
