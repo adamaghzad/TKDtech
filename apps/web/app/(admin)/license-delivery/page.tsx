@@ -6,6 +6,7 @@ import { zodResolver } from '@hookform/resolvers/zod';
 import { z } from 'zod';
 import { CalendarDays, CheckCircle2, CircleAlert, KeyRound, LockKeyhole, MailCheck, RefreshCw, Send, ShieldCheck } from 'lucide-react';
 import { useAdmin } from '@/components/admin/admin-context';
+import { MatchCreditIssuer } from '@/features/admin/match-credit-issuer';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
@@ -175,6 +176,7 @@ export default function LicenseDeliveryPage() {
       </div>
     </div>
 
+    <MatchCreditIssuer />
     <Card>
       <CardHeader><CardTitle className="flex items-center gap-2"><CalendarDays className="size-4 text-primary" />Delivery history</CardTitle><Badge>{data.deliveries.length}</Badge></CardHeader>
       <CardContent className="space-y-3">{data.deliveries.length === 0 ? <div className="py-8 text-center"><KeyRound className="mx-auto size-7 text-muted" /><p className="mt-3 text-sm font-semibold">No licenses emailed from this server yet</p><p className="mt-1 text-xs text-muted">Approved deliveries will appear here with their license ID and status.</p></div> : data.deliveries.map((delivery) => <article key={delivery.id} className="rounded-xl border border-line/60 bg-black/15 p-4"><div className="flex flex-wrap items-start justify-between gap-3"><div className="min-w-0"><div className="flex flex-wrap items-center gap-2"><p className="text-sm font-semibold">{delivery.clubName}</p><Badge tone={delivery.status === 'SENT' ? 'green' : delivery.status === 'FAILED' ? 'red' : 'yellow'}>{delivery.status}</Badge></div><p className="mt-1 break-all text-xs text-muted">{delivery.clientEmail} · {planLabel(delivery.plan)}</p></div><p className="numeric text-xs font-bold text-[#8baeff]">{delivery.licenseId}</p></div><div className="mt-3 grid gap-2 border-t border-line/50 pt-3 text-[11px] leading-5 text-muted md:grid-cols-2"><p>Device <code className="break-all text-white/70">{delivery.deviceCode}</code></p><p>Paid until <span className="text-white/70">{delivery.expiresAt.slice(0, 10)}</span></p><p>Quotas <span className="text-white/70">{quotaSummary(delivery.matchQuota, delivery.tournamentQuota)}</span></p></div>{delivery.deliveryError && <p className="mt-2 text-xs text-[#ff9aa4]">{delivery.deliveryError}</p>}</article>)}</CardContent>

@@ -1,5 +1,6 @@
 import { generateKeyPairSync, randomUUID } from 'node:crypto';
 import { afterEach, describe, expect, it } from 'vitest';
+import { evaluateMatchCredit } from '../../packages/licensing/src/match-credit';
 import { evaluateDesktopLicense, type LicenseSigningKey, type LicenseVerificationKey } from '../../packages/licensing/src/index';
 import {
   buildLicenseEmail,
@@ -115,6 +116,20 @@ describe('owner license email delivery', () => {
     expect(message.token.startsWith('tkd3.')).toBe(true);
     expect(evaluateDesktopLicense(message.token, verificationKey, message.deviceCode, now)).toMatchObject({ status: 'ACTIVE', payload: { version: 3, plan, matchQuota: matches, tournamentQuota: tournaments, tournamentQuotaPeriod: 'CALENDAR_MONTH' } });
     expect(buildLicenseEmail(message, 'owner@example.com').text).toContain('tournaments per calendar month');
+  });
+
+  it('issues a verified paid match credit exactly once per approval key', () => {
+    const { actor, service, db } = setup();
+    const order = { clientName: 'Atlas Club', deviceCode: 'TKD-0000-1111-2222-3333-4444', pack: '100', paymentReference: 'VIR-123', paymentConfirmed: true };
+    expect(() => service.issueMatchCredit({ ...actor, role: 'MAT_OPERATOR' }, order, 'credit-order-001')).toThrow();
+    expect(() => service.issueMatchCredit(actor, { ...order, paymentConfirmed: false }, 'credit-order-001')).toThrow();
+    const first = service.issueMatchCredit(actor, order, 'credit-order-001');
+    const second = service.issueMatchCredit(actor, order, 'credit-order-001');
+    expect(first).toMatchObject({ quantity: 100, priceMad: 39, duplicate: false });
+    expect(second).toMatchObject({ orderId: first.orderId, token: first.token, duplicate: true });
+    expect(evaluateMatchCredit(first.token, verificationKey, order.deviceCode, now)).toMatchObject({ status: 'VALID', payload: { quantity: 100 } });
+    expect(() => service.issueMatchCredit(actor, { ...order, pack: '250' }, 'credit-order-001')).toThrow();
+    expect(db.prepare('SELECT COUNT(*) AS n FROM match_credit_orders').get()).toMatchObject({ n: 1 });
   });
 
   it('is idempotent and rejects changed details under the same approval key', async () => {

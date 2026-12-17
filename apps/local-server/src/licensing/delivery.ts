@@ -18,6 +18,8 @@ import {
   type LicenseSigningKey,
   type LicenseVerificationKey,
 } from '../../../../packages/licensing/src/index';
+import { signMatchCredit, evaluateMatchCredit } from '../../../../packages/licensing/src/match-credit';
+import { audit } from '../persistence/audit';
 import { assertProductionPrivateKey, licenseKeyFingerprint, productionLicenseKey } from '../../../../packages/licensing/src/key';
 import type { SqliteDatabase } from '../persistence/database';
 import type { Actor } from '../types';
@@ -37,6 +39,15 @@ export const licenseDeliveryInputSchema = z.object({
   monthlyPlanV3: z.boolean().optional(),
   paymentConfirmed: z.boolean().refine((value) => value, 'Confirm payment before issuing the license.'),
 }).strict();
+
+const matchCreditOrderSchema = z.object({
+  clientName: z.string().trim().min(2).max(180),
+  deviceCode: z.string().transform(normalizeInstallationCode).pipe(installationCodeSchema),
+  pack: z.enum(['100', '250', '500']),
+  paymentReference: z.string().trim().min(1).max(180),
+  paymentConfirmed: z.literal(true),
+}).strict();
+const matchCreditPacks = { '100': { quantity: 100, priceMad: 39 }, '250': { quantity: 250, priceMad: 79 }, '500': { quantity: 500, priceMad: 129 } } as const;
 
 export type LicenseDeliveryInput = z.infer<typeof licenseDeliveryInputSchema>;
 export type LicenseDeliveryStatus = 'SENDING' | 'SENT' | 'FAILED';
@@ -246,6 +257,41 @@ export class LicenseDeliveryService {
     if (!row) return null;
     if (row.request_hash !== requestHash) throw new HttpError(409, 'IDEMPOTENCY_CONFLICT', 'This approval key was already used with different license details. Start a new approval.');
     return dto(row);
+  }
+
+  listMatchCreditOrders(actor: Actor) {
+    LicenseDeliveryService.assertOwner(actor);
+    return this.db.prepare('SELECT order_id AS orderId, client_name AS clientName, device_code AS deviceCode, quantity, price_mad AS priceMad, payment_reference AS paymentReference, issued_at AS issuedAt, expires_at AS expiresAt FROM match_credit_orders ORDER BY issued_at DESC LIMIT 100').all();
+  }
+
+  getMatchCreditOrder(actor: Actor, orderId: string) {
+    LicenseDeliveryService.assertOwner(actor);
+    const row = this.db.prepare('SELECT order_id AS orderId, quantity, price_mad AS priceMad, expires_at AS expiresAt, token FROM match_credit_orders WHERE order_id=?').get(orderId);
+    if (!row) throw new HttpError(404, 'CREDIT_ORDER_NOT_FOUND', 'Credit order not found.');
+    return row;
+  }
+
+  issueMatchCredit(actor: Actor, input: unknown, requestKeyInput: string) {
+    LicenseDeliveryService.assertOwner(actor);
+    const values = matchCreditOrderSchema.parse(input);
+    const requestKey = requestKeyInput.trim();
+    if (requestKey.length < 8 || requestKey.length > 100) throw new HttpError(400, 'INVALID_IDEMPOTENCY_KEY', 'A valid order key is required.');
+    const hash = createHash('sha256').update(JSON.stringify(values)).digest('hex');
+    return this.db.transaction(() => {
+      const existing = this.db.prepare('SELECT * FROM match_credit_orders WHERE actor_id=? AND request_key=?').get(actor.id, requestKey) as { request_hash: string; token: string; order_id: string; quantity: number; price_mad: number; expires_at: string } | undefined;
+      if (existing) {
+        if (existing.request_hash !== hash) throw new HttpError(409, 'IDEMPOTENCY_CONFLICT', 'This order key was used with different details.');
+        return { orderId: existing.order_id, quantity: existing.quantity, priceMad: existing.price_mad, expiresAt: existing.expires_at, token: existing.token, duplicate: true };
+      }
+      const now = this.now(); const issuedAt = new Date(now).toISOString();
+      const end = new Date(now); const originalDay = end.getUTCDate(); end.setUTCDate(1); end.setUTCFullYear(end.getUTCFullYear() + 1); const lastDay = new Date(Date.UTC(end.getUTCFullYear(), end.getUTCMonth() + 1, 0)).getUTCDate(); end.setUTCDate(Math.min(originalDay, lastDay));
+      const expiresAt = end.toISOString(); const grantId = randomUUID(); const orderId = randomUUID(); const pack = matchCreditPacks[values.pack];
+      const token = signMatchCredit({ version: 1, keyId: this.verificationKey.keyId, grantId, deviceCode: values.deviceCode, quantity: pack.quantity, issuedAt, expiresAt }, this.signingKey());
+      if (evaluateMatchCredit(token, this.verificationKey, values.deviceCode, now).status !== 'VALID') throw new HttpError(500, 'CREDIT_ISSUANCE_FAILED', 'Credit signature verification failed.');
+      this.db.prepare('INSERT INTO match_credit_orders(order_id,actor_id,request_key,request_hash,grant_id,client_name,device_code,pack,quantity,price_mad,payment_reference,issued_at,expires_at,token) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)').run(orderId, actor.id, requestKey, hash, grantId, values.clientName, values.deviceCode, values.pack, pack.quantity, pack.priceMad, values.paymentReference, issuedAt, expiresAt, token);
+      audit(this.db, { actorId: actor.id, action: 'MATCH_CREDIT_ORDER_CONFIRMED', entityType: 'match_credit_order', entityId: orderId, after: { grantId, quantity: pack.quantity, priceMad: pack.priceMad, deviceCode: values.deviceCode, paymentReference: values.paymentReference, expiresAt } });
+      return { orderId, quantity: pack.quantity, priceMad: pack.priceMad, expiresAt, token, duplicate: false };
+    })();
   }
 
   getDashboard(actor: Actor): LicenseDeliveryDashboard {
