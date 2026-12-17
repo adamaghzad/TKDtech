@@ -1,3 +1,4 @@
+import { NO_CREDIT_EXPIRY_STORAGE } from './match-credit-store';
 import { createHash, createPrivateKey, createPublicKey, randomBytes, randomUUID } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
@@ -261,12 +262,12 @@ export class LicenseDeliveryService {
 
   listMatchCreditOrders(actor: Actor) {
     LicenseDeliveryService.assertOwner(actor);
-    return this.db.prepare('SELECT order_id AS orderId, client_name AS clientName, device_code AS deviceCode, quantity, price_mad AS priceMad, payment_reference AS paymentReference, issued_at AS issuedAt, expires_at AS expiresAt FROM match_credit_orders ORDER BY issued_at DESC LIMIT 100').all();
+    return this.db.prepare(`SELECT order_id AS orderId, client_name AS clientName, device_code AS deviceCode, quantity, price_mad AS priceMad, payment_reference AS paymentReference, issued_at AS issuedAt, NULLIF(expires_at,'9999-12-31T23:59:59.999Z') AS expiresAt FROM match_credit_orders ORDER BY issued_at DESC LIMIT 100`).all();
   }
 
   getMatchCreditOrder(actor: Actor, orderId: string) {
     LicenseDeliveryService.assertOwner(actor);
-    const row = this.db.prepare('SELECT order_id AS orderId, quantity, price_mad AS priceMad, expires_at AS expiresAt, token FROM match_credit_orders WHERE order_id=?').get(orderId);
+    const row = this.db.prepare(`SELECT order_id AS orderId, quantity, price_mad AS priceMad, NULLIF(expires_at,'9999-12-31T23:59:59.999Z') AS expiresAt, token FROM match_credit_orders WHERE order_id=?`).get(orderId);
     if (!row) throw new HttpError(404, 'CREDIT_ORDER_NOT_FOUND', 'Credit order not found.');
     return row;
   }
@@ -281,14 +282,13 @@ export class LicenseDeliveryService {
       const existing = this.db.prepare('SELECT * FROM match_credit_orders WHERE actor_id=? AND request_key=?').get(actor.id, requestKey) as { request_hash: string; token: string; order_id: string; quantity: number; price_mad: number; expires_at: string } | undefined;
       if (existing) {
         if (existing.request_hash !== hash) throw new HttpError(409, 'IDEMPOTENCY_CONFLICT', 'This order key was used with different details.');
-        return { orderId: existing.order_id, quantity: existing.quantity, priceMad: existing.price_mad, expiresAt: existing.expires_at, token: existing.token, duplicate: true };
+        return { orderId: existing.order_id, quantity: existing.quantity, priceMad: existing.price_mad, expiresAt: existing.expires_at === NO_CREDIT_EXPIRY_STORAGE ? null : existing.expires_at, token: existing.token, duplicate: true };
       }
       const now = this.now(); const issuedAt = new Date(now).toISOString();
-      const end = new Date(now); const originalDay = end.getUTCDate(); end.setUTCDate(1); end.setUTCFullYear(end.getUTCFullYear() + 1); const lastDay = new Date(Date.UTC(end.getUTCFullYear(), end.getUTCMonth() + 1, 0)).getUTCDate(); end.setUTCDate(Math.min(originalDay, lastDay));
-      const expiresAt = end.toISOString(); const grantId = randomUUID(); const orderId = randomUUID(); const pack = matchCreditPacks[values.pack];
+      const expiresAt = null; const grantId = randomUUID(); const orderId = randomUUID(); const pack = matchCreditPacks[values.pack];
       const token = signMatchCredit({ version: 1, keyId: this.verificationKey.keyId, grantId, deviceCode: values.deviceCode, quantity: pack.quantity, issuedAt, expiresAt }, this.signingKey());
       if (evaluateMatchCredit(token, this.verificationKey, values.deviceCode, now).status !== 'VALID') throw new HttpError(500, 'CREDIT_ISSUANCE_FAILED', 'Credit signature verification failed.');
-      this.db.prepare('INSERT INTO match_credit_orders(order_id,actor_id,request_key,request_hash,grant_id,client_name,device_code,pack,quantity,price_mad,payment_reference,issued_at,expires_at,token) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)').run(orderId, actor.id, requestKey, hash, grantId, values.clientName, values.deviceCode, values.pack, pack.quantity, pack.priceMad, values.paymentReference, issuedAt, expiresAt, token);
+      this.db.prepare('INSERT INTO match_credit_orders(order_id,actor_id,request_key,request_hash,grant_id,client_name,device_code,pack,quantity,price_mad,payment_reference,issued_at,expires_at,token) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)').run(orderId, actor.id, requestKey, hash, grantId, values.clientName, values.deviceCode, values.pack, pack.quantity, pack.priceMad, values.paymentReference, issuedAt, NO_CREDIT_EXPIRY_STORAGE, token);
       audit(this.db, { actorId: actor.id, action: 'MATCH_CREDIT_ORDER_CONFIRMED', entityType: 'match_credit_order', entityId: orderId, after: { grantId, quantity: pack.quantity, priceMad: pack.priceMad, deviceCode: values.deviceCode, paymentReference: values.paymentReference, expiresAt } });
       return { orderId, quantity: pack.quantity, priceMad: pack.priceMad, expiresAt, token, duplicate: false };
     })();

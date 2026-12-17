@@ -24,7 +24,11 @@ describe('signed offline match credit grants', () => {
   it('enforces issue and expiry dates', () => {
     const grant = payload(); const token = signMatchCredit(grant, signing);
     expect(evaluateMatchCredit(token, verification, grant.deviceCode, now - 1).status).toBe('NOT_YET_VALID');
-    expect(evaluateMatchCredit(token, verification, grant.deviceCode, Date.parse(grant.expiresAt)).status).toBe('EXPIRED');
+    expect(evaluateMatchCredit(token, verification, grant.deviceCode, Date.parse(grant.expiresAt!)).status).toBe('EXPIRED');
+  });
+  it('accepts an explicitly non-expiring signed grant after many years', () => {
+    const grant = { ...payload(), expiresAt: null }; const token = signMatchCredit(grant, signing);
+    expect(evaluateMatchCredit(token, verification, grant.deviceCode, Date.parse('2090-01-01T00:00:00Z'))).toEqual({ status: 'VALID', payload: grant });
   });
   it('rejects malformed, zero, and reversed grants', () => {
     const grant = payload();

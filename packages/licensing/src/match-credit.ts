@@ -12,9 +12,9 @@ export const matchCreditPayloadSchema = z.object({
   deviceCode: installationCodeSchema,
   quantity: z.number().int().min(1).max(1_000_000),
   issuedAt: timestamp,
-  expiresAt: timestamp,
+  expiresAt: timestamp.nullable(),
 }).strict().superRefine((payload, ctx) => {
-  if (Date.parse(payload.expiresAt) <= Date.parse(payload.issuedAt)) {
+  if (payload.expiresAt !== null && Date.parse(payload.expiresAt) <= Date.parse(payload.issuedAt)) {
     ctx.addIssue({ code: 'custom', path: ['expiresAt'], message: 'Expiry must follow issuance.' });
   }
 });
@@ -46,6 +46,6 @@ export function evaluateMatchCredit(input: string, key: LicenseVerificationKey, 
   if (!verify(null, Buffer.from(`tkdc1.${parts[1]}`, 'ascii'), key.publicKeyPem, signature)) return { status: 'INVALID_SIGNATURE' };
   if (payload.deviceCode !== normalizeInstallationCode(expectedDeviceCode)) return { status: 'DEVICE_MISMATCH' };
   if (now < Date.parse(payload.issuedAt)) return { status: 'NOT_YET_VALID' };
-  if (now >= Date.parse(payload.expiresAt)) return { status: 'EXPIRED' };
+  if (payload.expiresAt !== null && now >= Date.parse(payload.expiresAt)) return { status: 'EXPIRED' };
   return { status: 'VALID', payload };
 }

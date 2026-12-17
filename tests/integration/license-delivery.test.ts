@@ -125,13 +125,13 @@ describe('owner license email delivery', () => {
     expect(() => service.issueMatchCredit(actor, { ...order, paymentConfirmed: false }, 'credit-order-001')).toThrow();
     const first = service.issueMatchCredit(actor, order, 'credit-order-001');
     const second = service.issueMatchCredit(actor, order, 'credit-order-001');
-    expect(first).toMatchObject({ quantity: 100, priceMad: 39, duplicate: false });
-    expect(second).toMatchObject({ orderId: first.orderId, token: first.token, duplicate: true });
-    expect(evaluateMatchCredit(first.token, verificationKey, order.deviceCode, now)).toMatchObject({ status: 'VALID', payload: { quantity: 100 } });
+    expect(first).toMatchObject({ quantity: 100, priceMad: 39, expiresAt: null, duplicate: false });
+    expect(second).toMatchObject({ orderId: first.orderId, token: first.token, expiresAt: null, duplicate: true });
+    expect(evaluateMatchCredit(first.token, verificationKey, order.deviceCode, now)).toMatchObject({ status: 'VALID', payload: { quantity: 100, expiresAt: null } });
     expect(() => service.issueMatchCredit(actor, { ...order, pack: '250' }, 'credit-order-001')).toThrow();
     expect(db.prepare('SELECT COUNT(*) AS n FROM match_credit_orders').get()).toMatchObject({ n: 1 });
     expect(service.listMatchCreditOrders(actor)).toHaveLength(1);
-    expect(service.getMatchCreditOrder(actor, first.orderId)).toMatchObject({token:first.token});
+    expect(service.getMatchCreditOrder(actor, first.orderId)).toMatchObject({token:first.token,expiresAt:null});
     expect(() => service.listMatchCreditOrders({...actor,role:'TOURNAMENT_ADMIN'})).toThrow();
     expect(() => service.getMatchCreditOrder({...actor,role:'TOURNAMENT_ADMIN'},first.orderId)).toThrow();
     expect(() => service.getMatchCreditOrder(actor,randomUUID())).toThrow();
