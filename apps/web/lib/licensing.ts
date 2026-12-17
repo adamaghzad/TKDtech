@@ -3,7 +3,7 @@ export type DesktopLicensePlan = 'FOUNDING_CLUB' | 'CLUB' | 'TOURNAMENT_SUPPORT'
 
 export interface DesktopLicenseUsage {
   matches: { limit: number | null; used: number; resetsAt: string };
-  tournaments: { limit: number | null; used: number; usedThisMonth: number; monthlyLimit: number | null; nextReleaseAt: string | null };
+  tournaments: { limit: number | null; used: number; usedThisMonth: number; monthlyLimit: number | null; nextReleaseAt: string | null; period?: 'CALENDAR_MONTH' | 'ROLLING_YEAR' };
 }
 
 export interface DesktopLicenseStatus {
@@ -29,6 +29,7 @@ export interface DesktopLicenseStatus {
     podium: boolean;
     reports: boolean;
     fullJudgingPanel: boolean;
+    fixedGeneralNames?: boolean;
   };
   usage?: DesktopLicenseUsage | null;
 }

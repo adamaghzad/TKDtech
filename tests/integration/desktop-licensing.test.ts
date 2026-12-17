@@ -124,6 +124,35 @@ afterEach(() => {
   for (const directory of temporaryDirectories.splice(0)) rmSync(directory, { recursive: true, force: true });
 });
 
+describe('monthly v3 license quotas', () => {
+  it('uses calendar months and retains deleted tournament consumption', () => {
+    const db = database();
+    let clock = initialNow;
+    const licensing = service(db, temporaryDirectory(), () => clock);
+    const deviceCode = licensing.getStatus().installationCode;
+    const token = signDesktopLicense({
+      ...payloadV2(deviceCode), version: 3, plan: 'SALLE',
+      matchQuota: 200, tournamentQuota: 1, tournamentQuotaPeriod: 'CALENDAR_MONTH',
+      expiresAt: new Date(initialNow + 90 * 86_400_000).toISOString(),
+    }, signingKey);
+    licensing.activate(token);
+    expect(licensing.getStatus().capabilities).toMatchObject({ fixedGeneralNames: true, fullJudgingPanel: true, registrations: false, draws: false });
+    expect(() => licensing.assertGeneralMatchNames('CHUNG', 'HONG')).not.toThrow();
+    expectHttpCode(() => licensing.assertGeneralMatchNames('Custom', 'HONG'), 'PLAN_FIXED_FIGHTER_NAMES');
+    expectHttpCode(() => licensing.assertPlanFeature('draws'), 'PLAN_UPGRADE_REQUIRED');
+    expect(() => licensing.assertJudgePairing('J2')).not.toThrow();
+    licensing.assertTournamentCreation();
+    const id = createdTournamentAt(db, new Date(clock).toISOString());
+    licensing.recordTournamentCreation(id);
+    expect(licensing.getStatus().usage?.tournaments).toMatchObject({ used: 1, limit: 1, period: 'CALENDAR_MONTH' });
+    expectHttpCode(() => licensing.assertTournamentCreation(), 'PLAN_TOURNAMENT_MONTHLY_LIMIT');
+    db.prepare('DELETE FROM tournaments WHERE id=?').run(id);
+    expectHttpCode(() => licensing.assertTournamentCreation(), 'PLAN_TOURNAMENT_MONTHLY_LIMIT');
+    clock = Date.parse('2026-11-01T00:01:00.000Z');
+    expect(() => licensing.assertTournamentCreation()).not.toThrow();
+  });
+});
+
 describe('desktop license service', () => {
   it('requires activation before new work, including when an old tournament exists', () => {
     const db = database();
@@ -367,6 +396,17 @@ describe('Plan quotas (match and tournament allowances)', () => {
     const salle = activated(token({ plan: 'SALLE' }));
     expectHttpCode(() => salle.licensing.assertTournamentCreation(), 'PLAN_UPGRADE_REQUIRED');
     expect(() => salle.licensing.assertMatchStart()).not.toThrow();
+  });
+
+  it('honors a positive tournament allowance explicitly signed on a Salle v2 license', () => {
+    const salle = activated(tokenV2({ plan: 'SALLE', matchQuota: 2, tournamentQuota: 2 }));
+    expect(salle.licensing.getStatus().usage).toMatchObject({ tournaments: { used: 0, limit: 2 } });
+    expect(() => salle.licensing.assertTournamentCreation()).not.toThrow();
+    createdTournamentAt(salle.db, new Date(initialNow - 40 * 86_400_000).toISOString());
+    createdTournamentAt(salle.db, new Date(initialNow - 39 * 86_400_000).toISOString());
+    expectHttpCode(() => salle.licensing.assertTournamentCreation(), 'PLAN_TOURNAMENT_QUOTA_EXCEEDED');
+    const noQuota = activated(tokenV2({ plan: 'SALLE', tournamentQuota: 0 }));
+    expectHttpCode(() => noQuota.licensing.assertTournamentCreation(), 'PLAN_UPGRADE_REQUIRED');
   });
 
   it('limits Salle+ tournament creations to 2 per calendar month', () => {

@@ -106,6 +106,17 @@ describe('owner license email delivery', () => {
     }
   });
 
+  it.each([
+    ['SALLE', 200, 1], ['SALLE_PLUS', 500, 2], ['SALLE_PRO', 1000, 5],
+  ] as const)('issues the explicitly selected monthly v3 plan %s', async (plan, matches, tournaments) => {
+    const { actor, sender, service } = setup();
+    await service.issueAndSend(actor, input({ plan, monthlyPlanV3: true }), `new-v3-${plan}`);
+    const message = sender.messages[0]!;
+    expect(message.token.startsWith('tkd3.')).toBe(true);
+    expect(evaluateDesktopLicense(message.token, verificationKey, message.deviceCode, now)).toMatchObject({ status: 'ACTIVE', payload: { version: 3, plan, matchQuota: matches, tournamentQuota: tournaments, tournamentQuotaPeriod: 'CALENDAR_MONTH' } });
+    expect(buildLicenseEmail(message, 'owner@example.com').text).toContain('tournaments per calendar month');
+  });
+
   it('is idempotent and rejects changed details under the same approval key', async () => {
     const { actor, sender, service } = setup();
     const first = await service.issueAndSend(actor, input(), 'approval-request-002');
