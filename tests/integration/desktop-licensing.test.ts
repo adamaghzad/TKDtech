@@ -129,6 +129,41 @@ afterEach(() => {
 });
 
 describe('match credits with signed monthly licenses', () => {
+  it.each([
+    ['SALLE', 200, 1, '100', 100, 39],
+    ['SALLE_PLUS', 500, 2, '250', 250, 79],
+    ['SALLE_PRO', 1000, 5, '500', 500, 129],
+  ] as const)('issues, imports and spends a paid credit for the real %s monthly plan', async (plan, quota, tournamentQuota, pack, quantity, priceMad) => {
+    const now=Date.now(); const issuerDb=database(); const clientDb=database(); const directory=temporaryDirectory();
+    const ownerId=randomUUID(); issuerDb.prepare('INSERT INTO profiles(id,email,full_name,password_hash,created_at) VALUES(?,?,?,?,?)').run(ownerId,'owner@e2e.test','Owner','unused',new Date(now).toISOString());
+    const owner:Actor={id:ownerId,role:'SUPER_ADMIN',tournamentIds:[]};
+    let emailed:LicenseEmail | undefined;
+    const issuer=new LicenseDeliveryService(issuerDb,{now:()=>now,env:{NODE_ENV:'test'},signingKey,verificationKey,sender:{send:async message=>{emailed=message;return {messageId:'test'};}}});
+    const seeded=seedDevelopment(clientDb)!;const license=service(clientDb,directory,()=>now);const device=license.getStatus().installationCode;
+    await issuer.issueAndSend(owner,{clubName:'Atlas Test Club',clientEmail:'club@example.test',plan,deviceCode:device,expires:new Date(now+20*86400000).toISOString().slice(0,10),monthlyPlanV3:true,paymentConfirmed:true},`e2e-license-${plan}`);
+    if(!emailed)throw new Error('License delivery was not captured');
+    license.activate(emailed.token);
+    expect(license.getStatus().usage?.matches.limit).toBe(quota);expect(license.getStatus().usage?.tournaments.limit).toBe(tournamentQuota);
+    const order={clientName:'Atlas Test Club',deviceCode:device,pack,paymentReference:`BANK-${plan}`,paymentConfirmed:true};
+    const issued=issuer.issueMatchCredit(owner,order,`e2e-credit-${plan}`);
+    expect(issued).toMatchObject({quantity,priceMad,duplicate:false});
+    expect(issuer.issueMatchCredit(owner,order,`e2e-credit-${plan}`)).toMatchObject({token:issued.token,duplicate:true});
+    expect(license.importMatchCredit(issued.token)).toMatchObject({quantity,remaining:quantity});
+    expectHttpCode(()=>license.importMatchCredit(issued.token),'CREDIT_ALREADY_IMPORTED');
+    const anotherDevice=service(database(),temporaryDirectory(),()=>now);
+    anotherDevice.activate(signDesktopLicense({...payloadV2(anotherDevice.getStatus().installationCode,{},now),version:3,plan:'SALLE',matchQuota:200,tournamentQuota:1,tournamentQuotaPeriod:'CALENDAR_MONTH'},signingKey));
+    expectHttpCode(()=>anotherDevice.importMatchCredit(issued.token),'CREDIT_INVALID');
+    clientDb.prepare("UPDATE matches SET state='READY', actual_start_at=NULL WHERE id=?").run(seeded.matchId);
+    const current=license.getStatus().usage!.matches.used;
+    if(current>quota)throw new Error('Fixture unexpectedly exceeds quota');
+    ledgerUsage(clientDb,'MATCH_STARTED',Array.from({length:quota-current},()=>randomUUID()),new Date(now).toISOString());
+    const profile=clientDb.prepare('SELECT id FROM profiles LIMIT 1').get() as {id:string};const actor:Actor={id:profile.id,role:'SUPER_ADMIN',tournamentIds:[seeded.tournamentId]};
+    const restarted=service(clientDb,directory,()=>now);const repository=new TournamentRepository(clientDb);
+    const engine=new MatchService(clientDb,repository,{assertMatchStart:()=>restarted.assertMatchStart(),recordMatchStart:id=>restarted.recordMatchStart(id)});
+    engine.execute(actor,seeded.matchId,{type:'START'});expect(restarted.creditBalances()[0]?.remaining).toBe(quantity-1);
+    expect(service(clientDb,directory,()=>now).creditBalances()[0]?.remaining).toBe(quantity-1);
+  });
+
   it('charges atomically through the actual match engine and does not charge resumes', () => {
     const db = database(); const seeded = seedDevelopment(db)!; const now = Date.now(); const licensing = service(db, temporaryDirectory(), () => now);
     const profile = db.prepare('SELECT id FROM profiles LIMIT 1').get() as {id:string};

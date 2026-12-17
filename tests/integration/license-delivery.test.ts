@@ -130,6 +130,12 @@ describe('owner license email delivery', () => {
     expect(evaluateMatchCredit(first.token, verificationKey, order.deviceCode, now)).toMatchObject({ status: 'VALID', payload: { quantity: 100 } });
     expect(() => service.issueMatchCredit(actor, { ...order, pack: '250' }, 'credit-order-001')).toThrow();
     expect(db.prepare('SELECT COUNT(*) AS n FROM match_credit_orders').get()).toMatchObject({ n: 1 });
+    expect(service.listMatchCreditOrders(actor)).toHaveLength(1);
+    expect(service.getMatchCreditOrder(actor, first.orderId)).toMatchObject({token:first.token});
+    expect(() => service.listMatchCreditOrders({...actor,role:'TOURNAMENT_ADMIN'})).toThrow();
+    expect(() => service.getMatchCreditOrder({...actor,role:'TOURNAMENT_ADMIN'},first.orderId)).toThrow();
+    expect(() => service.getMatchCreditOrder(actor,randomUUID())).toThrow();
+    expect(JSON.stringify(db.prepare('SELECT * FROM audit_logs WHERE entity_id=?').get(first.orderId))).not.toContain(first.token);
   });
 
   it('is idempotent and rejects changed details under the same approval key', async () => {
