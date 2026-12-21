@@ -74,6 +74,9 @@ app.get('/api/v1/bootstrap',requireAuth,asyncRoute((req,res)=>ok(res,{...reposit
 app.get('/api/v1/admin/organization-members',requireAuth,asyncRoute((req,res)=>ok(res,repository.listOrganizationMembers(actorOf(req)))));
 app.post('/api/v1/admin/organization-members/role',requireAuth,authLimiter,asyncRoute((req,res)=>{licensing.assertNewWork();const input=z.object({organizationId:z.string().uuid(),profileId:z.string().uuid(),role:z.enum(ROLES)}).parse(req.body);ok(res,repository.changeOrganizationMemberRole(actorOf(req),input));}));
 
+app.get('/api/v1/admin/match-credit-orders',requireAuth,asyncRoute((req,res)=>{res.set('Cache-Control','no-store');ok(res,licenseDeliveries.listMatchCreditOrders(actorOf(req)));}));
+app.get('/api/v1/admin/match-credit-orders/:id',requireAuth,asyncRoute((req,res)=>{res.set('Cache-Control','no-store');ok(res,licenseDeliveries.getMatchCreditOrder(actorOf(req),req.params.id!));}));
+app.post('/api/v1/admin/match-credit-orders',requireAuth,authLimiter,asyncRoute((req,res)=>{res.set('Cache-Control','no-store');licensing.assertNewWork();ok(res,licenseDeliveries.issueMatchCredit(actorOf(req),req.body,String(req.headers['idempotency-key']||'')),201);}));
 app.get('/api/v1/admin/license-deliveries',requireAuth,asyncRoute((req,res)=>ok(res,licenseDeliveries.getDashboard(actorOf(req)))));
 app.post('/api/v1/admin/license-deliveries',requireAuth,authLimiter,asyncRoute(async(req,res)=>{const result=await licenseDeliveries.issueAndSend(actorOf(req),req.body,String(req.headers['idempotency-key']||''));ok(res,result,result.duplicate?200:201);}));
 
