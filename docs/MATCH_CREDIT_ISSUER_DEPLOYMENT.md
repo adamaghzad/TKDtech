@@ -11,6 +11,10 @@
 - Keep `TKD_MATCH_CREDIT_ISSUANCE_ENABLED` unset or `false` until the above and a staging end-to-end test are complete. Set it to `true` only after explicit deployment approval. No automatic external payment collection is implemented; the admin must verify payment independently.
 - Back up the production database before migration 009. The credit order table retains signed tokens and payment references for owner-only recovery and audit; protect backups and access accordingly. Restoring an old database can lose orders and invalidate duplicate protection—reconcile records manually before re-enabling issuance.
 
+## Automated isolated HTTP smoke test
+
+Run `npm run test:credit:http` using Node 22 after installing dependencies. It starts the real HTTP server with a throwaway database and generated test-only signing key in a temporary source copy, verifies access controls, signed issuance, replay/duplicate handling and restart persistence, then deletes the temporary files. It does not test the actual hosting platform, production signing key or Windows client.
+
 ## Staging validation
 
 1. On a test-only persistent database and test-only owner account, apply migrations and verify integrity, then restart the service and confirm records persist.

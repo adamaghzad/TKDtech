@@ -29,6 +29,7 @@
     "desktop:package": "node desktop/scripts/build-windows.mjs",
     "test:desktop:runtime": "node scripts/smoke-desktop-runtime.mjs",
     "test:license:delivery": "tsx scripts/smoke-license-delivery.mjs",
+    "test:credit:http": "node scripts/smoke-match-credit-http.mjs",
     "check": "npm run typecheck && npm run lint && npm run test && npm run validate:migrations && npm run desktop:build && npm run build"
   },
   "dependencies": {
